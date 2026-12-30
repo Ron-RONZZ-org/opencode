@@ -490,3 +490,20 @@ describe("CodeModeInstructions.update", () => {
     expect(text).toContain("## Code Mode tools (call only inside `execute`)")
   })
 })
+
+
+describe("CodeModeCatalog stamp", () => {
+  test("stamps the listing time and a stable tool fingerprint", () => {
+    const one = CodeModeCatalog.summarize({ tools: [entry("alpha.one", "One"), entry("beta.two", "Two")] })
+    const same = CodeModeCatalog.summarize(
+      { tools: [entry("beta.two", "Two"), entry("alpha.one", "One")] },
+      { builtAt: 1 },
+    )
+    const other = CodeModeCatalog.summarize({ tools: [entry("alpha.one", "One")] })
+    expect(one.fingerprint).toMatch(/^[0-9a-f]{12}$/)
+    expect(same.fingerprint).toBe(one.fingerprint)
+    expect(other.fingerprint).not.toBe(one.fingerprint)
+    expect(CodeModeCatalog.stamp(same)).toBe(`Catalog built 1970-01-01T00:00:00.001Z · 2 tools · sha256:${same.fingerprint}`)
+    expect(render([entry("alpha.one", "One")])).toContain("Catalog built ")
+  })
+})

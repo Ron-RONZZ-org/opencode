@@ -37,6 +37,8 @@ export function render(catalog: CodeModeCatalog.Summary) {
 
   return `${prompt(!complete(catalog))}
 
+${CodeModeCatalog.stamp(catalog)}
+
 ${tools.join("\n")}`
 }
 
@@ -119,6 +121,7 @@ ${render(current)}`
     )
   }
   if (parts.length === 1) return undefined
+  parts.push(CodeModeCatalog.stamp(current))
   const delta = parts.join("\n\n")
   if (delta.length < replacement.length) return delta
   return replacement

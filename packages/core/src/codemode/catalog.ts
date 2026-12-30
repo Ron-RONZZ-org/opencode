@@ -1,5 +1,6 @@
 export * as CodeModeCatalog from "./catalog.js"
 
+import { Hash } from "@opencode/util/hash"
 import { Schema } from "effect"
 
 export type Tool = {
@@ -40,11 +41,17 @@ export type NamespaceSummary = typeof NamespaceSummary.Type
 export const Summary = Schema.Struct({
   total: Schema.Number,
   namespaces: Schema.Array(NamespaceSummary),
+  /** When the inventory behind this catalog was last listed (ms since epoch). */
+  builtAt: Schema.optionalKey(Schema.Number),
+  /** sha256 prefix of the sorted tool paths: two catalogs with the same fingerprint list the same tools. */
+  fingerprint: Schema.optionalKey(Schema.String),
 })
 export type Summary = typeof Summary.Type
 
 export type Options = {
   readonly budget?: number
+  /** Listing time to stamp the summary with (defaults to now). */
+  readonly builtAt?: number
 }
 
 const DESCRIPTION_LIMIT = 2_000
@@ -102,8 +109,11 @@ export function summarize(inventory: Inventory, options: Options = {}): Summary 
     }
   }
 
+  const paths = flattened.tools.map((entry) => entry.path).toSorted(compareText)
   return {
     total: flattened.tools.length,
+    builtAt: options.builtAt ?? Date.now(),
+    fingerprint: Hash.sha256(paths.join("\n")).slice(0, 12),
     namespaces: namespaces.map((namespace) => ({
       name: namespace.name,
       ...(namespace.description === undefined ? {} : { description: namespace.description }),
@@ -169,4 +179,12 @@ export function namespaceLine(
 
 export function cost(text: string) {
   return Math.round(text.length / CHARACTERS_PER_TOKEN)
+}
+
+
+/** The stamp a rendered catalog carries: when the listing was taken and what it contained. */
+export function stamp(catalog: Summary) {
+  const built = catalog.builtAt === undefined ? "unknown" : new Date(catalog.builtAt).toISOString()
+  const fingerprint = catalog.fingerprint ?? "unknown"
+  return `Catalog built ${built} · ${catalog.total} tools · sha256:${fingerprint}`
 }
