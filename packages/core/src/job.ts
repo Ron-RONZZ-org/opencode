@@ -898,7 +898,7 @@ export const make = Effect.gen(function* () {
     )
   }).pipe(Effect.withSpan("Job.pendingBackground"))
 
-  const orphanedBackground: Interface["orphanedBackground"] = Effect.fn("Job.orphanedBackground")(function* () {
+  const orphanedBackground: Interface["orphanedBackground"] = Effect.gen(function* () {
     const rows = yield* db.select().from(JobTable).where(eq(JobTable.status, "running")).all().pipe(Effect.orDie)
     if (rows.length === 0) return []
     const live = yield* liveInstanceIDs()

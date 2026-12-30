@@ -1760,6 +1760,43 @@ describe("SessionRestart background recovery", () => {
     }),
   )
 
+  it.effect("cancels a persisted orphaned background job row through cancel()", () =>
+    Effect.gen(function* () {
+      const database = yield* Database.Service
+      const sessionID = Session.ID.make("ses_orphan_cancel")
+      yield* seedSessions(database, [sessionID])
+      const scope = yield* Scope.make()
+      yield* Effect.addFinalizer(() => Scope.close(scope, Exit.void))
+      const jobs = yield* Job.make.pipe(Effect.provideService(Scope.Scope, scope))
+      const now = Date.now()
+      yield* database.db
+        .insert(JobTable)
+        .values({
+          notification_id: SessionMessage.ID.make("msg_orphan_cancel"),
+          id: "sh_orphan_cancel",
+          session_id: sessionID,
+          kind: "shell",
+          title: "sleep 60",
+          status: "running",
+          recovery: { kind: "shell", sessionID, shellID: "sh_orphan_cancel", command: "sleep 60" },
+          owner_instance: "dead-cancel-instance",
+          time_created: now,
+          time_updated: now,
+        })
+        .run()
+        .pipe(Effect.orDie)
+
+      expect(yield* jobs.cancel("sh_orphan_cancel")).toBeUndefined()
+      const cancelled = (yield* database.db.select().from(JobTable).all().pipe(Effect.orDie)).find(
+        (row) => row.id === "sh_orphan_cancel",
+      )
+      expect(cancelled?.status).toBe("cancelled")
+      yield* jobs.cancel("sh_orphan_cancel", { quiet: true })
+      const rows = yield* database.db.select().from(JobTable).all().pipe(Effect.orDie)
+      expect(rows.find((row) => row.id === "sh_orphan_cancel")).toBeUndefined()
+    }),
+  )
+
   it.effect("acknowledges recovery markers when their owning session is deleted", () =>
     Effect.gen(function* () {
       const database = yield* Database.Service

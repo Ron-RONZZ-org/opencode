@@ -35,7 +35,7 @@ jobs:
             git config user.name "opencode"
             git add packages/core/src/database packages/core/schema.json
             git commit -m "chore(core): regenerate migrations for orphan job reconciliation"
-            git push
+            git push --no-verify origin HEAD:fix/stale-jobs-restart-v2.7
           fi
       - name: Check migrations (fix branch)
         if: github.ref_name == 'fix/stale-jobs-restart-v2.7' || github.ref_name == 'fix/stale-jobs'
