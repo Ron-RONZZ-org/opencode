@@ -104,6 +104,12 @@ export interface Interface {
    * the resume path leaves the same orphaned claim for the next boot.
    */
   readonly resumeSuspendedSessions: Effect.Effect<void>
+  /**
+   * Settles background jobs whose owning server instance is dead (or predates instance tracking)
+   * without resuming sessions: delivers the same cancellation/interrupted notices as the restart
+   * sweep and deletes the job rows. Safe to call from any long-lived server, including bare serve.
+   */
+  readonly reconcileOrphanedJobs: Effect.Effect<void>
 }
 
 /**
@@ -1601,6 +1607,24 @@ export const layer = (options?: Options) =>
             ),
             Effect.ignoreCause,
           )
+        }),
+        reconcileOrphanedJobs: Effect.gen(function* () {
+          const orphans = yield* jobs.orphanedBackground
+          if (orphans.length === 0) return
+          const notices: Notices = { synthetic: SessionSynthetic.make(store, inbox, () => Effect.void) }
+          const quiet: Notices = { synthetic: (input) => notices.synthetic({ ...input, resume: false }) }
+          for (const background of orphans) {
+            const recovery = background.recovery
+            if (recovery.kind === "subagent") {
+              yield* deliverSubagentSafe(quiet, background.notificationID, recovery, {
+                ...background,
+                status: "error",
+                error: "Subagent interrupted because the server restarted",
+              })
+              continue
+            }
+            yield* recoverToolJob(background, recovery, quiet)
+          }
         }),
       })
     }),

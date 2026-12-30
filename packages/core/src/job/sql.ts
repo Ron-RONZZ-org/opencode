@@ -17,6 +17,7 @@ export const JobTable = sqliteTable(
     output: text(),
     error: text(),
     recovery: text({ mode: "json" }).$type<Job.Recovery>().notNull(),
+    owner_instance: text(),
     ...Timestamps,
   },
   (table) => [

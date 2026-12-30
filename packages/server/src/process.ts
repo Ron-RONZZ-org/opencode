@@ -281,6 +281,27 @@ export const start = Effect.fn("ServerProcess.start")(function* <E, R>(
     )
     if (lifecycle) {
       yield* installRestartContinuity(context).pipe(Effect.provideService(Scope.Scope, applicationScope))
+    } else {
+      // Bare/standalone servers do not run the restart sweep (its session resume assumes sole ownership),
+      // but they still settle background jobs left running by a dead server instance.
+      yield* Context.get(context, SessionRestart.Service).reconcileOrphanedJobs.pipe(
+        Effect.provideContext(context),
+        withoutParentSpan,
+        Effect.catchCause((cause) =>
+          Effect.logWarning("failed to reconcile orphaned background jobs", { cause }),
+        ),
+      )
+      // A server that died seconds ago can still have a fresh heartbeat; after the 30 s instance TTL,
+      // a second pass settles whatever the first pass had to leave alone.
+      yield* Context.get(context, SessionRestart.Service).reconcileOrphanedJobs.pipe(
+        Effect.provideContext(context),
+        withoutParentSpan,
+        Effect.delay("35 seconds"),
+        Effect.catchCause((cause) =>
+          Effect.logWarning("failed to reconcile orphaned background jobs after instance TTL", { cause }),
+        ),
+        Effect.forkIn(applicationScope),
+      )
     }
     // Automations run from any server process (`service`, `opencode serve`, or `--standalone`); the table holds all their state.
     yield* Effect.forkIn(Context.get(context, Automation.Service).run, applicationScope)

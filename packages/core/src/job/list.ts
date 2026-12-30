@@ -113,6 +113,10 @@ export function item(info: Info, recovery: Recovery): Job.Info {
 export function read<Entry extends Live>(
   db: Database.Interface["db"],
   jobs: SynchronizedRef.SynchronizedRef<Map<string, Entry>>,
+  options?: {
+    /** Whether a persisted row's owner instance is alive; false marks orphaned running rows stale. */
+    readonly isOwnerLive?: (owner: string | null) => boolean
+  },
 ): Effect.Effect<readonly Job.Info[]> {
   const decodeRecovery = Schema.decodeUnknownOption(RecoverySchema)
   return Effect.gen(function* () {
@@ -133,10 +137,15 @@ export function read<Entry extends Live>(
       seen.add(row.notification_id)
       const live = active.get(row.id)
       const sameGeneration = live?.info.notificationID === row.notification_id
-      const status = sameGeneration ? live.info.status : row.status
+      const stale =
+        !sameGeneration &&
+        row.status === "running" &&
+        options?.isOwnerLive !== undefined &&
+        !options.isOwnerLive(row.owner_instance ?? null)
+      const status = sameGeneration ? live.info.status : stale ? "error" : row.status
       const completed = sameGeneration
         ? live.info.completed_at
-        : row.status !== "running"
+        : row.status !== "running" || stale
           ? row.time_updated
           : undefined
       items.push(
