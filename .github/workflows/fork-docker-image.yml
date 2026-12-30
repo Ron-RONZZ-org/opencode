@@ -1,0 +1,55 @@
+# Fork-only: build the opencode server image from the 2.7 line without the upstream release train
+# (which needs Blacksmith runners, signed helper artifacts and release secrets).
+name: Fork docker image
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - feat/codemode-catalog-stamp-v2.7
+      - feat/codemode-catalog-stamp
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  image:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v6
+      - name: Set up Bun
+        uses: ./.github/actions/setup-bun
+        with:
+          bun-version: 1.4.4
+      - name: Install
+        run: bun install --frozen-lockfile
+      - name: Models catalog snapshot
+        run: |
+          mkdir -p .cache/models-catalog
+          bun packages/core/script/update-models-snapshot.ts .cache/models-catalog/api.json
+      - name: Build CLI (linux)
+        working-directory: packages/cli
+        run: bun run build && rm -rf dist/.bun
+        env:
+          BUN_COMPILE_RELEASE: bun-v1.4.4
+          OPENCODE_MODELS_SNAPSHOT: ${{ github.workspace }}/.cache/models-catalog/api.json
+          GH_TOKEN: ${{ github.token }} # read-only: raises the Bun release lookup rate limit
+      - name: Set up QEMU
+        uses: docker/setup-qemu-action@v3
+      - name: Set up Buildx
+        uses: docker/setup-buildx-action@v3
+      - name: Log in to ghcr.io
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Build and push image
+        working-directory: packages/cli
+        run: |
+          chmod +x dist/cli-linux-*/bin/opencode
+          docker buildx build --platform linux/amd64,linux/arm64 \
+            --tag "ghcr.io/ron-ronzz-org/opencode:2.7.0-stamp-${GITHUB_SHA:0:7}" \
+            --push .
