@@ -5,6 +5,15 @@ const schema: Omit<DatabaseMigration.Imperative, "id"> = {
   up(tx) {
     return Effect.gen(function* () {
       yield* tx.run(`
+        CREATE TABLE \`server_instance\` (
+          \`id\` text PRIMARY KEY,
+          \`pid\` integer NOT NULL,
+          \`hostname\` text NOT NULL,
+          \`started_at\` integer NOT NULL,
+          \`heartbeat_at\` integer NOT NULL
+        );
+      `)
+      yield* tx.run(`
         CREATE TABLE \`account_state\` (
           \`id\` integer PRIMARY KEY,
           \`active_account_id\` text,
@@ -180,6 +189,7 @@ const schema: Omit<DatabaseMigration.Imperative, "id"> = {
           \`output\` text,
           \`error\` text,
           \`recovery\` text NOT NULL,
+          \`owner_instance\` text,
           \`time_created\` integer NOT NULL,
           \`time_updated\` integer NOT NULL
         );
