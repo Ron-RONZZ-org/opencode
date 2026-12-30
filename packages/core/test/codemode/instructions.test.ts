@@ -24,6 +24,11 @@ const lookup: CodeModeCatalog.Tool = {
   signature: "tools.orders.lookup({\n  id: string,\n}): Promise<unknown>",
 }
 
+const STAMP = /\n\nCatalog built \d{4}-\d{2}-\d{2}T[\d:.]+Z · \d+ tools · sha256:[0-9a-f]{12}$/
+
+/** A delta's text without the catalog stamp line that closes it. */
+const unstamped = (text: string) => text.replace(STAMP, "")
+
 describe("CodeModeInstructions", () => {
   it.effect("instructs the model not to call execute while the catalog is empty", () =>
     Effect.gen(function* () {
@@ -57,12 +62,14 @@ describe("CodeModeInstructions", () => {
       expect(initialized.text).not.toContain(echo.signature)
 
       const added = yield* readUpdate(CodeModeInstructions.make({ tools: [echo, lookup] }), initialized)
-      expect(added.text).toBe(
+      expect(added.text).toMatch(STAMP)
+      expect(unstamped(added.text)).toBe(
         "The Code Mode tool catalog has changed.\n\nNew tools are available:\n- orders (1 tool, none shown)",
       )
 
       const removed = yield* readUpdate(CodeModeInstructions.make({ tools: [echo] }), { values: added.values })
-      expect(removed.text).toBe(
+      expect(removed.text).toMatch(STAMP)
+      expect(unstamped(removed.text)).toBe(
         "The Code Mode tool catalog has changed.\n\n" +
           "The following tool namespaces are no longer available and must not be used: `orders`.",
       )
@@ -79,7 +86,8 @@ describe("CodeModeInstructions", () => {
       expect(initialized.text).toContain("- notes (1 tool, none shown)")
 
       const pinned = yield* readUpdate(CodeModeInstructions.make({ tools: [{ ...echo, pinned: true }] }), initialized)
-      expect(pinned.text).toBe(
+      expect(pinned.text).toMatch(STAMP)
+      expect(unstamped(pinned.text)).toBe(
         "The Code Mode tool catalog has changed.\n\n" +
           "Changed tool listings supersede the previously listed ones:\n" +
           `  - ${echo.signature} // ${echo.description}`,
