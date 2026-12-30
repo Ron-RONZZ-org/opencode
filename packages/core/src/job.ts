@@ -677,11 +677,35 @@ export const make = Effect.gen(function* () {
     return result.map((item) => item.info)
   })
 
+  // A job row can outlive its server generation; cancel() must still clear it when no process-local
+  // entry exists, rather than silently doing nothing.
+  const cancelPersisted = Effect.fnUntraced(function* (id: string, quiet: boolean) {
+    const rows = yield* db.select().from(JobTable).where(eq(JobTable.id, id)).all().pipe(Effect.orDie)
+    if (rows.length === 0) return
+    const now = yield* Clock.currentTimeMillis
+    for (const row of rows) {
+      if (quiet) {
+        yield* db.delete(JobTable).where(eq(JobTable.notification_id, row.notification_id)).run().pipe(Effect.orDie)
+      } else {
+        yield* db
+          .update(JobTable)
+          .set({ status: "cancelled", error: row.error ?? "orphaned by a dead server", time_updated: now })
+          .where(eq(JobTable.notification_id, row.notification_id))
+          .run()
+          .pipe(Effect.orDie)
+      }
+    }
+  })
+
   // "caller" saves a cancelled outbox row for its notice, "quiet" leaves no row and no entry because the caller
   // reports the cancel itself, and "teardown" (cancelSession) only stops the work.
   // Uninterruptible: once the entry says cancelled, the rest must run, or waiters hang and the work keeps going.
   const cancelInternal = Effect.fnUntraced(function* (id: string, mode: "caller" | "quiet" | "teardown") {
     const quiet = mode === "quiet"
+    if (!(yield* SynchronizedRef.get(state.jobs)).has(id)) {
+      yield* cancelPersisted(id, quiet)
+      return undefined
+    }
     const completed_at = yield* Clock.currentTimeMillis
     const result = yield* SynchronizedRef.modifyEffect(
       state.jobs,
