@@ -29,9 +29,9 @@ jobs:
         run: |
           mkdir -p .cache/models-catalog
           bun packages/core/script/update-models-snapshot.ts .cache/models-catalog/api.json
-      - name: Build CLI (linux)
+      - name: Build CLI (linux, headless — the Rune Web bundle needs the upstream Windows build job)
         working-directory: packages/cli
-        run: bun run build && rm -rf dist/.bun
+        run: bun run build --skip-web-ui && rm -rf dist/.bun
         env:
           BUN_COMPILE_RELEASE: bun-v1.4.4
           OPENCODE_MODELS_SNAPSHOT: ${{ github.workspace }}/.cache/models-catalog/api.json
