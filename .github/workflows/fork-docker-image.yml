@@ -8,9 +8,10 @@ on:
     branches:
       - feat/codemode-catalog-stamp-v2.7
       - feat/codemode-catalog-stamp
+      - fix/stale-jobs-restart-v2.7
 
 permissions:
-  contents: read
+  contents: write
   packages: write
 
 jobs:
@@ -25,6 +26,27 @@ jobs:
           bun-version: 1.4.4
       - name: Install
         run: bun install --frozen-lockfile
+      - name: Generate database migrations (fix branch)
+        if: github.ref_name == 'fix/stale-jobs-restart-v2.7' || github.ref_name == 'fix/stale-jobs'
+        run: |
+          (cd packages/core && bun run script/migration.ts)
+          if ! git diff --quiet -- packages/core/src/database packages/core/schema.json; then
+            git config user.email "bot@opencode.ai"
+            git config user.name "opencode"
+            git add packages/core/src/database packages/core/schema.json
+            git commit -m "chore(core): regenerate migrations for orphan job reconciliation"
+            git push
+          fi
+      - name: Check migrations (fix branch)
+        if: github.ref_name == 'fix/stale-jobs-restart-v2.7' || github.ref_name == 'fix/stale-jobs'
+        working-directory: packages/core
+        run: bun run script/migration.ts --check
+      - name: Core tests for orphan jobs (fix branch)
+        if: github.ref_name == 'fix/stale-jobs-restart-v2.7' || github.ref_name == 'fix/stale-jobs'
+        working-directory: packages/core
+        run: |
+          bun run script/test.ts test/job.test.ts
+          bun run script/test.ts test/session-execution.test.ts -t "orphaned"
       - name: Models catalog snapshot
         run: |
           mkdir -p .cache/models-catalog
