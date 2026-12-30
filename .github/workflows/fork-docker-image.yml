@@ -34,6 +34,7 @@ jobs:
         env:
           BUN_COMPILE_RELEASE: bun-v1.4.4
           OPENCODE_MODELS_SNAPSHOT: ${{ github.workspace }}/.cache/models-catalog/api.json
+          GH_TOKEN: ${{ github.token }} # read-only: raises the Bun release lookup rate limit
       - name: Set up QEMU
         uses: docker/setup-qemu-action@v3
       - name: Set up Buildx
