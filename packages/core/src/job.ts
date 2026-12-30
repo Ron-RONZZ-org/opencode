@@ -1,5 +1,7 @@
 export * as Job from "./job.js"
 
+import { randomUUID } from "node:crypto"
+import os from "node:os"
 import { asc, eq, or } from "drizzle-orm"
 import {
   Array,
@@ -22,6 +24,7 @@ import type { Info as JobInfo, Progress } from "@opencode/schema/job"
 import { Bus } from "./bus.js"
 import { Database } from "./database/database.js"
 import { JobList } from "./job/list.js"
+import { ServerInstanceTable } from "./job/instance.sql.js"
 import { type Recovery, RecoverySchema } from "./job/recovery.js"
 import { JobTable } from "./job/sql.js"
 import { SessionMessage } from "./session/message.js"
@@ -65,7 +68,10 @@ export type SubagentOutboxReport = {
 }
 
 const decodeBackground = Schema.decodeUnknownResult(Background)
+const decodeBackgroundOption = Schema.decodeUnknownOption(Background)
 const COMPLETED_LIMIT = 25
+const INSTANCE_HEARTBEAT_MS = 10_000
+const INSTANCE_TTL_MS = 30_000
 
 export type Info = {
   id: string
@@ -206,6 +212,9 @@ export interface Interface {
   /** With `quiet`, like a quiet `cancel` for each job: none of them sends a notice. */
   readonly cancelSession: (sessionID: SessionSchema.ID, options?: { readonly quiet?: boolean }) => Effect.Effect<Info[]>
   readonly pendingBackground: Effect.Effect<readonly Background[]>
+  /** Running rows owned by a dead (or pre-instance) server generation; settle-only, never resumed. */
+  readonly orphanedBackground: Effect.Effect<readonly Background[]>
+  readonly ownerInstance: string
   readonly runningBackground: Effect.Effect<readonly Recovery[]>
   /** Backgrounded jobs whose completion notification has not been acknowledged yet. */
   readonly unacknowledgedBackground: Effect.Effect<readonly UnacknowledgedBackground[]>
@@ -325,6 +334,60 @@ export const make = Effect.gen(function* () {
   }
   const bus = Option.getOrUndefined(yield* Effect.serviceOption(Bus.Service))
   const settledListeners = new Set<(info: Info) => Effect.Effect<void>>()
+  const ownerInstance = randomUUID()
+  const hostname = os.hostname()
+  const startedAt = yield* Clock.currentTimeMillis
+  yield* db
+    .insert(ServerInstanceTable)
+    .values({ id: ownerInstance, pid: process.pid, hostname, started_at: startedAt, heartbeat_at: startedAt })
+    .run()
+    .pipe(Effect.orDie)
+  yield* Scope.addFinalizer(
+    state.scope,
+    db
+      .delete(ServerInstanceTable)
+      .where(eq(ServerInstanceTable.id, ownerInstance))
+      .run()
+      .pipe(Effect.orDie),
+  )
+  yield* Effect.sleep(`${INSTANCE_HEARTBEAT_MS} millis`).pipe(
+    Effect.andThen(
+      db
+        .update(ServerInstanceTable)
+        .set({ heartbeat_at: Date.now() })
+        .where(eq(ServerInstanceTable.id, ownerInstance))
+        .run()
+        .pipe(
+          Effect.orDie,
+          Effect.catchCause((cause) => Effect.logWarning("server instance heartbeat failed", { cause })),
+        ),
+    ),
+    Effect.forever,
+    Effect.forkIn(state.scope),
+  )
+
+  const instanceLive = (row: typeof ServerInstanceTable.$inferSelect, now: number) => {
+    if (now - row.heartbeat_at > INSTANCE_TTL_MS) return false
+    if (row.hostname === hostname && typeof process.kill === "function") {
+      if (row.pid <= 0) return false
+      try {
+        process.kill(row.pid, 0)
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === "ESRCH") return false
+      }
+    }
+    return true
+  }
+
+  const liveInstanceIDs = Effect.fnUntraced(function* () {
+    const now = yield* Clock.currentTimeMillis
+    const rows = yield* db.select().from(ServerInstanceTable).all().pipe(Effect.orDie)
+    const live = new Set<string>()
+    for (const row of rows) {
+      if (row.id === ownerInstance || instanceLive(row, now)) live.add(row.id)
+    }
+    return live
+  })
 
   // Clients follow listed jobs through this instead of polling the list.
   const updated = (listed: JobInfo | undefined) =>
@@ -357,6 +420,7 @@ export const make = Effect.gen(function* () {
           output: values.output,
           error: values.error,
           recovery: values.recovery,
+          owner_instance: values.owner_instance,
           time_updated: values.time_updated,
         },
       })
@@ -377,6 +441,7 @@ export const make = Effect.gen(function* () {
       output: job.info.output ?? null,
       error: job.info.error ?? null,
       recovery: job.recovery,
+      owner_instance: ownerInstance,
       time_created: job.info.started_at,
       time_updated: now,
     })
@@ -680,8 +745,39 @@ export const make = Effect.gen(function* () {
   // "caller" saves a cancelled outbox row for its notice, "quiet" leaves no row and no entry because the caller
   // reports the cancel itself, and "teardown" (cancelSession) only stops the work.
   // Uninterruptible: once the entry says cancelled, the rest must run, or waiters hang and the work keeps going.
+  const cancelOrphanRows = Effect.fnUntraced(function* (id: string, quiet: boolean) {
+    const rows = yield* db.select().from(JobTable).where(eq(JobTable.id, id)).all().pipe(Effect.orDie)
+    if (rows.length === 0) return
+    const live = yield* liveInstanceIDs()
+    const otherLive = [...live].some((owner) => owner !== ownerInstance)
+    const now = yield* Clock.currentTimeMillis
+    for (const row of rows) {
+      if (row.owner_instance === ownerInstance) continue
+      if (row.owner_instance && live.has(row.owner_instance)) continue
+      if (row.owner_instance === null && otherLive) continue
+      if (quiet) {
+        yield* db.delete(JobTable).where(eq(JobTable.notification_id, row.notification_id)).run().pipe(Effect.orDie)
+      } else {
+        yield* db
+          .update(JobTable)
+          .set({
+            status: "cancelled",
+            error: row.error ?? "orphaned by a dead server",
+            time_updated: now,
+          })
+          .where(eq(JobTable.notification_id, row.notification_id))
+          .run()
+          .pipe(Effect.orDie)
+      }
+    }
+  })
+
   const cancelInternal = Effect.fnUntraced(function* (id: string, mode: "caller" | "quiet" | "teardown") {
     const quiet = mode === "quiet"
+    if (!(yield* SynchronizedRef.get(state.jobs)).has(id)) {
+      yield* cancelOrphanRows(id, quiet)
+      return undefined
+    }
     const completed_at = yield* Clock.currentTimeMillis
     const result = yield* SynchronizedRef.modifyEffect(
       state.jobs,
@@ -801,6 +897,35 @@ export const make = Effect.gen(function* () {
       }),
     )
   }).pipe(Effect.withSpan("Job.pendingBackground"))
+
+  const orphanedBackground: Interface["orphanedBackground"] = Effect.fn("Job.orphanedBackground")(function* () {
+    const rows = yield* db.select().from(JobTable).where(eq(JobTable.status, "running")).all().pipe(Effect.orDie)
+    if (rows.length === 0) return []
+    const live = yield* liveInstanceIDs()
+    const otherLive = [...live].some((id) => id !== ownerInstance)
+    const active = yield* SynchronizedRef.get(state.jobs)
+    const activeNotifications = new Set<string>()
+    for (const job of active.values()) {
+      if (job.info.notificationID) activeNotifications.add(job.info.notificationID)
+    }
+    const orphans: Background[] = []
+    for (const row of rows) {
+      if (activeNotifications.has(row.notification_id)) continue
+      if (row.owner_instance === ownerInstance) continue
+      if (row.owner_instance && live.has(row.owner_instance)) continue
+      if (row.owner_instance === null && otherLive) continue
+      const decoded = decodeBackgroundOption({
+        id: row.id,
+        notificationID: row.notification_id,
+        recovery: row.recovery,
+        status: row.status,
+        ...(row.output !== null ? { output: row.output } : {}),
+        ...(row.error !== null ? { error: row.error } : {}),
+      })
+      if (Option.isSome(decoded)) orphans.push(decoded.value)
+    }
+    return orphans
+  }).pipe(Effect.withSpan("Job.orphanedBackground"))
 
   const runningBackground: Interface["runningBackground"] = SynchronizedRef.get(state.jobs).pipe(
     Effect.map((jobs) =>
@@ -974,6 +1099,7 @@ export const make = Effect.gen(function* () {
         output: report.output ?? null,
         error: report.error ?? null,
         recovery: report.recovery,
+        owner_instance: ownerInstance,
         time_created: report.startedAt ?? now,
         time_updated: now,
       })
@@ -995,9 +1121,18 @@ export const make = Effect.gen(function* () {
     cancel,
     cancelSession,
     pendingBackground,
+    orphanedBackground,
+    ownerInstance,
     runningBackground,
     unacknowledgedBackground,
-    backgroundJobs: JobList.read(db, state.jobs),
+    backgroundJobs: Effect.gen(function* () {
+      const live = yield* liveInstanceIDs()
+      const otherLive = [...live].some((id) => id !== ownerInstance)
+      return yield* JobList.read(db, state.jobs, {
+        isOwnerLive: (owner) =>
+          owner === null ? otherLive : owner === ownerInstance || live.has(owner),
+      })
+    }).pipe(Effect.withSpan("Job.backgroundJobs")),
     acknowledged,
     hold,
     subagentAfterSeq,

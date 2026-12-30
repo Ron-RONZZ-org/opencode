@@ -1725,6 +1725,41 @@ describe("SessionRestart background recovery", () => {
     )
   }
 
+  it.effect("settles background jobs orphaned by a dead server instance without resuming sessions", () =>
+    Effect.gen(function* () {
+      const database = yield* Database.Service
+      const jobs = yield* Job.Service
+      const sessionID = Session.ID.make("ses_orphan_background_job")
+      yield* seedSessions(database, [sessionID])
+      yield* seedBackground(jobs, sessionID, [
+        { id: "call-orphan-shell", shellID: "sh_orphan", command: "sleep 60" },
+      ])
+      yield* database.db
+        .update(JobTable)
+        .set({ owner_instance: "dead-server-instance" })
+        .run()
+        .pipe(Effect.orDie)
+
+      const scope = yield* Scope.make()
+      yield* Effect.addFinalizer(() => Scope.close(scope, Exit.void))
+      const restarted = yield* Job.make.pipe(Effect.provideService(Scope.Scope, scope))
+      const context = yield* buildExecution(
+        scope,
+        () => Effect.die("orphan job reconciliation must not resume a session"),
+        undefined,
+        restarted,
+      )
+
+      expect((yield* restarted.backgroundJobs).map((item) => item.status)).toEqual(["error"])
+      expect((yield* restarted.orphanedBackground).map((item) => item.id)).toEqual(["call-orphan-shell"])
+      yield* Context.get(context, SessionRestart.Service).reconcileOrphanedJobs
+      expect(yield* restarted.pendingBackground).toEqual([])
+      expect(yield* SessionInbox.list(database.db, sessionID)).toMatchObject([
+        { payload: { metadata: { source: "shell", state: "cancelled" } } },
+      ])
+    }),
+  )
+
   it.effect("acknowledges recovery markers when their owning session is deleted", () =>
     Effect.gen(function* () {
       const database = yield* Database.Service
