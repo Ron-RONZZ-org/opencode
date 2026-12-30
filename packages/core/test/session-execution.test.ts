@@ -1725,6 +1725,40 @@ describe("SessionRestart background recovery", () => {
     )
   }
 
+  it.effect("cancels a persisted job row that has no process-local entry", () =>
+    Effect.gen(function* () {
+      const database = yield* Database.Service
+      const jobs = yield* Job.Service
+      const sessionID = Session.ID.make("ses_orphan_cancel")
+      yield* seedSessions(database, [sessionID])
+      const now = Date.now()
+      yield* database.db
+        .insert(JobTable)
+        .values({
+          notification_id: SessionMessage.ID.make("msg_orphan_cancel"),
+          id: "sh_orphan_cancel",
+          session_id: sessionID,
+          kind: "shell",
+          title: "sleep 60",
+          status: "running",
+          recovery: { kind: "shell", sessionID, shellID: "sh_orphan_cancel", command: "sleep 60" },
+          time_created: now,
+          time_updated: now,
+        })
+        .run()
+        .pipe(Effect.orDie)
+
+      expect(yield* jobs.cancel("sh_orphan_cancel")).toBeUndefined()
+      const cancelled = (yield* database.db.select().from(JobTable).all().pipe(Effect.orDie)).find(
+        (row) => row.id === "sh_orphan_cancel",
+      )
+      expect(cancelled?.status).toBe("cancelled")
+      yield* jobs.cancel("sh_orphan_cancel", { quiet: true })
+      const rows = yield* database.db.select().from(JobTable).all().pipe(Effect.orDie)
+      expect(rows.find((row) => row.id === "sh_orphan_cancel")).toBeUndefined()
+    }),
+  )
+
   it.effect("acknowledges recovery markers when their owning session is deleted", () =>
     Effect.gen(function* () {
       const database = yield* Database.Service
