@@ -1,6 +1,7 @@
 export * as CodeModeCatalog from "./catalog.js"
 
 import { searchSignature, toolExpression } from "@opencode/codemode"
+import { Hash } from "@opencode/util/hash"
 import { Token } from "../util/token.js"
 import { Schema, SchemaGetter } from "effect"
 
@@ -66,11 +67,38 @@ Tools with signatures below are ready to call on \`tools\` with \`await\`. For a
 
 - ${searchSignature}`
 
+/** Every tool path in the inventory, `a.b` for nested ones (a namespace is not a tool). */
+function paths(inventory: Inventory): string[] {
+  const walk = (entries: ReadonlyArray<Tool | Namespace>, prefix: ReadonlyArray<string>): string[] =>
+    entries.flatMap((entry) =>
+      entry.type === "tool"
+        ? [[...prefix, entry.name].join(".")]
+        : walk(entry.tools, [...prefix, entry.name]),
+    )
+  return walk(inventory.tools, []).toSorted()
+}
+
+/**
+ * The catalog's fingerprint: its tool count and a sha256 prefix of the sorted tool paths. Derived only from the
+ * inventory, so the same listing always renders the same stamp (a timestamp would make every rebuild differ and
+ * restate the catalog); a changed tool set changes the stamp and the model can tell the catalog it holds is old.
+ */
+export function stamp(inventory: Inventory): string {
+  const all = paths(inventory)
+  const count = `${all.length} ${all.length === 1 ? "tool" : "tools"}`
+  return `Catalog: ${count} · sha256:${Hash.sha256(all.join("\n")).slice(0, 12)}`
+}
+
+/** The header without the appended stamp; catalog updates compare this so a stamp-only change does not restate the catalog. */
+export function baseHeader(catalog: Catalog): string {
+  return catalog.header.replace(/\n\nCatalog: \d+ tools? · sha256:[0-9a-f]{12}$/, "")
+}
+
 export function build(inventory: Inventory): Catalog {
   const entries = inventory.tools.toSorted(byName)
   const tools = entries.filter((entry): entry is Tool => entry.type === "tool")
   return Rendered.make({
-    header,
+    header: paths(inventory).length === 0 ? header : `${header}\n\n${stamp(inventory)}`,
     blocks: [
       ...tools.flatMap((tool) => (tool.pinned ? [listing("tool", [tool.name], tool.signature, tool.description)] : [])),
       ...other(tools.filter((tool) => !tool.pinned).toSorted((left, right) => (left.order ?? 0) - (right.order ?? 0))),

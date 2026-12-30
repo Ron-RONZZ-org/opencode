@@ -32,7 +32,11 @@ const standalone = (block: CodeModeCatalog.Block) =>
 export function update(previous: CodeModeCatalog.Catalog, current: CodeModeCatalog.Catalog) {
   if (previous.blocks.length === 0 && current.blocks.length === 0) return undefined
   const replacement = `Code Mode catalog updated. This catalog replaces the previous one:\n\n${render(current)}`
-  if (previous.blocks.length === 0 || current.blocks.length === 0 || previous.header !== current.header)
+  if (
+    previous.blocks.length === 0 ||
+    current.blocks.length === 0 ||
+    CodeModeCatalog.baseHeader(previous) !== CodeModeCatalog.baseHeader(current)
+  )
     return replacement
   const before = new Map(previous.blocks.map((block) => [CodeModeCatalog.key(block), block.text]))
   const after = new Set(current.blocks.map(CodeModeCatalog.key))

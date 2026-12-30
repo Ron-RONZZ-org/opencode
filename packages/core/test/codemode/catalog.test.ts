@@ -652,3 +652,19 @@ test("catalog updates match a fresh catalog", () => {
   // Bursts take the list past its budget in a good share of steps.
   expect(counts.overBudget).toBeGreaterThan(counts.steps / 10)
 })
+
+
+describe("CodeModeCatalog stamp", () => {
+  test("stamps the catalog with its tool count and a stable fingerprint", () => {
+    const world = [tool("alpha.one", "One."), namespace("beta", [pinned("beta.two", "Two.")])]
+    const first = CodeModeCatalog.build({ tools: world })
+    const again = CodeModeCatalog.build({ tools: [...world].reverse() })
+    expect(first.header).toMatch(/\n\nCatalog: 2 tools · sha256:[0-9a-f]{12}$/)
+    expect(again.header).toBe(first.header)
+    expect(render(world).split("\n")[0]).toBe("# Code Mode")
+    expect(render(world)).toContain(CodeModeCatalog.stamp({ tools: world }))
+    const fewer = CodeModeCatalog.build({ tools: [tool("alpha.one", "One.")] })
+    expect(fewer.header).not.toBe(first.header)
+    expect(fewer.header).toMatch(/Catalog: 1 tool · sha256:/)
+  })
+})
