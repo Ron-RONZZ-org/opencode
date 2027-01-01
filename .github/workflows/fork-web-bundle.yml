@@ -1,0 +1,115 @@
+# Fork-only: build the Rune Web bundle (packages/desktop/apps/web) and publish it as the asset of
+# the rolling `web-bundle` release. The server container serves it via a runtime mount:
+#   /opt/opencode/web -> /opt/opencode/web:ro with OPENCODE_WEB_DIR=/opt/opencode/web.
+# The bundle matches the source tree; our server image builds headless (--skip-web-ui), so the web
+# UI comes from this asset instead of the embedded archive.
+name: Fork web bundle
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - tui-follow-web-copy
+    paths:
+      - packages/desktop/**
+      - .github/workflows/fork-web-bundle.yml
+
+permissions:
+  contents: write
+
+jobs:
+  bundle:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          df -h /
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.4
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Install Rust toolchain
+        working-directory: packages/desktop
+        run: |
+          rustup toolchain install
+          rustup target add wasm32-unknown-unknown
+
+      - name: Cache Rust build
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: packages/desktop -> target
+          key: fork-web-wasm32
+
+      - name: Read wasm-bindgen version
+        id: bindgen
+        working-directory: packages/desktop
+        run: echo "version=$(grep -A1 '^name = \"wasm-bindgen\"$' Cargo.lock | sed -n 's/^version = \"\(.*\)\"/\1/p')" >> "$GITHUB_OUTPUT"
+
+      - name: Cache wasm-bindgen-cli
+        id: bindgen-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cargo/bin/wasm-bindgen
+          key: wasm-bindgen-cli-${{ steps.bindgen.outputs.version }}-linux
+
+      - name: Install wasm-bindgen-cli
+        if: steps.bindgen-cache.outputs.cache-hit != 'true'
+        working-directory: packages/desktop
+        env:
+          WASM_BINDGEN_VERSION: ${{ steps.bindgen.outputs.version }}
+        run: cargo install wasm-bindgen-cli --version "$WASM_BINDGEN_VERSION" --locked --force
+
+      - name: Cache ghostty-vt wasm
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/seer/ghostty-vt
+          key: ghostty-vt-wasm32-${{ hashFiles('packages/desktop/crates/terminal/build.rs', 'packages/desktop/crates/terminal/build_support.rs') }}
+
+      - name: Build Rune Web
+        working-directory: packages/desktop
+        shell: pwsh
+        env:
+          CARGO_INCREMENTAL: "0"
+          OPENCODE_WEB_FAST: "1"
+        run: scripts/web.ps1 -NoServe -Out "$env:RUNNER_TEMP/web"
+
+      - name: Verify bundle
+        run: |
+          test -f "$RUNNER_TEMP/web/index.html"
+          test -f "$RUNNER_TEMP/web/boot.js"
+          test -f "$RUNNER_TEMP/web/app.js"
+          test -f "$RUNNER_TEMP/web/app_bg.wasm"
+          test -f "$RUNNER_TEMP/web/math/ratex-math.wasm.deflate"
+          test -f "$RUNNER_TEMP/web/math/katex-fonts.pack.deflate"
+          du -sh "$RUNNER_TEMP/web"
+
+      - name: Package bundle
+        run: tar -C "$RUNNER_TEMP/web" -czf "$RUNNER_TEMP/web-bundle.tar.gz" .
+
+      - name: Publish web bundle asset
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view web-bundle >/dev/null 2>&1 || gh release create web-bundle \
+            --title "Rune Web bundle (runtime mount)" \
+            --notes "Built by .github/workflows/fork-web-bundle.yml. Extract to /opt/opencode/web and mount with OPENCODE_WEB_DIR=/opt/opencode/web." \
+            --prerelease
+          gh release upload web-bundle "$RUNNER_TEMP/web-bundle.tar.gz" --clobber

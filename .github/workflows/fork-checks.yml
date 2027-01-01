@@ -1,0 +1,50 @@
+# Fork-only: run the TypeScript TUI checks on GitHub-hosted runners (the upstream workflows pin
+# Blacksmith runners that the fork cannot use).
+name: Fork checks
+
+on:
+  push:
+    branches:
+      - tui-follow-web-copy
+      - fix/stale-jobs-restart-v2.7
+    paths:
+      - packages/tui/**
+      - packages/cli/src/config/**
+      - services/site/src/docs/content/cli/config.mdx
+      - .github/workflows/fork-checks.yml
+  pull_request:
+    paths:
+      - packages/tui/**
+      - packages/cli/src/config/**
+      - services/site/src/docs/content/cli/config.mdx
+      - .github/workflows/fork-checks.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  tui:
+    name: tui
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+      - name: Setup Bun
+        uses: ./.github/actions/setup-bun
+        with:
+          cache: "true"
+      - name: TUI tests
+        working-directory: packages/tui
+        run: >-
+          bun test
+          test/session-follow.test.tsx
+          test/session-reply-actions.test.tsx
+          test/config-v2.test.tsx
+          --timeout 30000
+          --only-failures
+          --no-isolate
+      - name: Typecheck TUI
+        working-directory: packages/tui
+        run: bun run typecheck
