@@ -2660,6 +2660,24 @@ function AssistantFooter(props: { message: SessionMessageAssistant }) {
   const interrupted = createMemo(() => props.message.error?.message === "Step interrupted")
   const freeLimit = createMemo(() => props.message.error?.type === "provider.free-limit")
   const limitNotice = useLimitNotice(() => props.message)
+  const clipboard = useClipboard()
+  const toast = useToast()
+  const [copyHovered, setCopyHovered] = createSignal(false)
+  const copyResponse = () => {
+    const text = props.message.content
+      .filter((part) => part.type === "text")
+      .map((part) => part.text)
+      .join("\n")
+      .trim()
+    if (!text) {
+      toast.show({ message: "No text content found in message", variant: "error" })
+      return
+    }
+    clipboard
+      .write(text)
+      .then(() => toast.show({ message: "Message copied to clipboard!", variant: "success" }))
+      .catch(() => toast.show({ message: "Failed to copy to clipboard", variant: "error" }))
+  }
   return (
     <>
       <Show when={props.message.error && !interrupted() && !props.message.retry}>
@@ -2694,6 +2712,19 @@ function AssistantFooter(props: { message: SessionMessageAssistant }) {
           <Show when={interrupted()}>
             <span style={{ fg: theme.text.muted }}> · interrupted</span>
           </Show>
+        </text>
+      </box>
+      <box paddingLeft={3} marginTop={1}>
+        <text
+          fg={copyHovered() ? theme.text.action.secondary.hovered : theme.text.action.secondary.base}
+          onMouseOver={() => setCopyHovered(true)}
+          onMouseOut={() => setCopyHovered(false)}
+          onMouseUp={(event: MouseEvent) => {
+            if (event.button !== 0) return
+            copyResponse()
+          }}
+        >
+          Copy response
         </text>
       </box>
     </>
