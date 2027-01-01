@@ -96,7 +96,6 @@ test.each([
     id: "evt_text_delta",
     created: 102,
     type: "session.text.delta",
-    durable: durable(3),
     data: { sessionID, assistantMessageID: "message-stream", ordinal: 0, delta: streamed },
   })
   await app.waitForVisualIdle({ quietFrames: 3 })
