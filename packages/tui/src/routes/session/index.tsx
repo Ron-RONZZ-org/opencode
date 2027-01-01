@@ -751,8 +751,13 @@ export function Session(props: {
     const anchor = sessionTabs.scrollAnchor(sessionID)
     const index = anchor ? rows.findIndex((row) => containsAnchor(row, anchor.target)) : -1
     if (!anchor || index === -1) {
-      scroll.scrollTo(scroll.scrollHeight)
-      setAwayFromBottom(false)
+      const toLatest = () => {
+        if (!scroll || scroll.isDestroyed) return
+        scroll.scrollTo(scroll.scrollHeight)
+        setAwayFromBottom(false)
+      }
+      toLatest()
+      afterLayout(toLatest)
       return
     }
     setHiddenRows(rowsBefore(weights(), index, TRANSCRIPT_BACKFILL_CHUNK))
