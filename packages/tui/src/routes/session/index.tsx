@@ -35,6 +35,7 @@ import {
   type Renderable,
 } from "@opentui/core"
 import { Prompt, type PromptRef } from "../../component/prompt"
+import { useOpenSessionInWeb } from "../../component/session-web"
 import {
   mediaHashFromUri,
   type PromptAttachment,
@@ -191,6 +192,7 @@ export function Session(props: {
 }) {
   const epilogue = useEpilogue()
   const clipboard = useClipboard()
+  const openSessionInWeb = useOpenSessionInWeb()
   const paths = useTuiPaths()
   const writeExport = async (file: string, content: string) => {
     await mkdir(path.dirname(file), { recursive: true })
@@ -317,6 +319,7 @@ export function Session(props: {
   const dimensions = useTerminalDimensions()
   const thinkingMode = createMemo<ThinkingMode>(() => config.session?.thinking ?? "hide")
   const showScrollbar = createMemo(() => config.session?.scrollbar ?? false)
+  const followOutput = () => config.session?.follow !== "stay"
   const markdownMode = createMemo(() => config.session?.markdown ?? "rendered")
   const diffWrapMode = createMemo(() => config.diffs?.wrap ?? "word")
   const groupExploration = createMemo(() => config.session?.grouping !== "none")
@@ -607,7 +610,7 @@ export function Session(props: {
     setHiddenRows(rowsBefore(weights(), current, TRANSCRIPT_BACKFILL_CHUNK))
     afterLayout(() => {
       scroll.scrollBy(scrollBy)
-      scroll.stickyScroll = !navigationMessage()
+      scroll.stickyScroll = followOutput() && !navigationMessage()
       revealingOlderRows = false
     })
     return true
@@ -695,7 +698,7 @@ export function Session(props: {
   // Content that shrinks under a reader at the top, like a collapsed group, scrolls nothing, so no scroll event
   // clears "Jump to latest".
   function contentResized() {
-    if (awayFromBottom()) updateAwayFromBottom()
+    if (awayFromBottom() || !followOutput()) updateAwayFromBottom()
   }
   function updateAwayFromBottom() {
     const preserveWindow = revealingOlderRows || revealingNewerRows || !!ensureAllRowsPending || !!firstJump()
@@ -708,7 +711,7 @@ export function Session(props: {
       setAwayFromBottom(away)
       if (!away) {
         if (!renderer.getSelection()) setHiddenRows(undefined)
-        scroll.stickyScroll = true
+        scroll.stickyScroll = followOutput()
       }
       saveScrollAnchor()
     })
@@ -766,7 +769,7 @@ export function Session(props: {
         const boundary = anchors.get(anchor.target)
         if (!boundary) {
           sessionTabs.setScrollAnchor(sessionID, undefined)
-          scroll.stickyScroll = true
+          scroll.stickyScroll = followOutput()
           scroll.scrollTo(scroll.scrollHeight)
           setAwayFromBottom(false)
           return
@@ -1240,7 +1243,7 @@ export function Session(props: {
     setVisibleRowsEnd(undefined)
     setTimeout(() => {
       if (!scroll || scroll.isDestroyed) return
-      scroll.stickyScroll = true
+      scroll.stickyScroll = followOutput()
       scroll.scrollTo(scroll.scrollHeight)
     }, 50)
   }
@@ -1692,6 +1695,16 @@ export function Session(props: {
       },
     },
     {
+      title: "Open chat in web interface",
+      id: "session.web",
+      group: "Session",
+      slash: { name: "web-interface" },
+      run: () => {
+        dialog.clear()
+        void openSessionInWeb(currentSessionID())
+      },
+    },
+    {
       title: "Copy session ID",
       id: "session.copy.id",
       group: "Session",
@@ -2104,7 +2117,7 @@ export function Session(props: {
                     foregroundColor: theme.border.base,
                   },
                 }}
-                stickyScroll={!navigationMessage() && !navigationSlack()}
+                stickyScroll={followOutput() && !navigationMessage() && !navigationSlack()}
                 stickyStart="bottom"
                 // Rows never grow or shrink, so a change to one row lays out only that row.
                 contentOptions={{ layoutMode: "list" }}
@@ -2660,6 +2673,24 @@ function AssistantFooter(props: { message: SessionMessageAssistant }) {
   const interrupted = createMemo(() => props.message.error?.message === "Step interrupted")
   const freeLimit = createMemo(() => props.message.error?.type === "provider.free-limit")
   const limitNotice = useLimitNotice(() => props.message)
+  const clipboard = useClipboard()
+  const toast = useToast()
+  const [copyHovered, setCopyHovered] = createSignal(false)
+  const copyResponse = () => {
+    const text = props.message.content
+      .filter((part) => part.type === "text")
+      .map((part) => part.text)
+      .join("\n")
+      .trim()
+    if (!text) {
+      toast.show({ message: "No text content found in message", variant: "error" })
+      return
+    }
+    clipboard
+      .write(text)
+      .then(() => toast.show({ message: "Message copied to clipboard!", variant: "success" }))
+      .catch(() => toast.show({ message: "Failed to copy to clipboard", variant: "error" }))
+  }
   return (
     <>
       <Show when={props.message.error && !interrupted() && !props.message.retry}>
@@ -2694,6 +2725,19 @@ function AssistantFooter(props: { message: SessionMessageAssistant }) {
           <Show when={interrupted()}>
             <span style={{ fg: theme.text.muted }}> · interrupted</span>
           </Show>
+        </text>
+      </box>
+      <box paddingLeft={3} marginTop={1}>
+        <text
+          fg={copyHovered() ? theme.text.action.secondary.hovered : theme.text.action.secondary.base}
+          onMouseOver={() => setCopyHovered(true)}
+          onMouseOut={() => setCopyHovered(false)}
+          onMouseUp={(event: MouseEvent) => {
+            if (event.button !== 0) return
+            copyResponse()
+          }}
+        >
+          Copy response
         </text>
       </box>
     </>
