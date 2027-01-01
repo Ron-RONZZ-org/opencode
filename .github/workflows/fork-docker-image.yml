@@ -1,5 +1,7 @@
 # Fork-only: build the opencode server image from the 2.7 line without the upstream release train
 # (which needs Blacksmith runners, signed helper artifacts and release secrets).
+# Also publishes the workstation client binaries as the assets of the rolling `client-binary`
+# release (install with ronzz-it-tools bin/opencode-client-install).
 name: Fork docker image
 
 on:
@@ -58,6 +60,54 @@ jobs:
           BUN_COMPILE_RELEASE: bun-v1.4.4
           OPENCODE_MODELS_SNAPSHOT: ${{ github.workspace }}/.cache/models-catalog/api.json
           GH_TOKEN: ${{ github.token }} # read-only: raises the Bun release lookup rate limit
+      - name: Publish client binaries (rolls the `client-binary` release)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tag="2.7.0-stamp-${GITHUB_SHA:0:7}"
+          version="$(sed -n 's/^[[:space:]]*"version": *"\([^"]*\)".*/\1/p' packages/cli/package.json | head -n1)"
+          test -n "$version" || { echo "cannot read packages/cli/package.json version" >&2; exit 1; }
+          out="$(mktemp -d)"
+          assets=()
+          # Workstations are Ubuntu (glibc): baseline x64 runs on every x86_64 CPU (no AVX2 needed).
+          for spec in "linux-x64:packages/cli/dist/cli-linux-x64-baseline/bin/opencode" \
+                      "linux-arm64:packages/cli/dist/cli-linux-arm64/bin/opencode"; do
+            arch="${spec%%:*}"
+            src="${spec#*:}"
+            test -f "$src" || { echo "missing built client binary: $src" >&2; exit 1; }
+            name="opencode-${tag}-${arch}"
+            install -m 0755 "$src" "${out}/${name}"
+            (cd "$out" && sha256sum "$name" > "$name.sha256")
+            assets+=("${out}/${name}" "${out}/${name}.sha256")
+          done
+          OUT="$out" TAG="$tag" VERSION="$version" COMMIT="$GITHUB_SHA" python3 - <<'PY'
+          import hashlib, json, os, pathlib
+
+          out = pathlib.Path(os.environ["OUT"])
+          tag = os.environ["TAG"]
+          manifest = {
+              "schema": 1,
+              "version": os.environ["VERSION"],
+              "tag": tag,
+              "commit": os.environ["COMMIT"],
+              "assets": {},
+          }
+          for arch in ("linux-x64", "linux-arm64"):
+              path = out / f"opencode-{tag}-{arch}"
+              manifest["assets"][arch] = {
+                  "file": path.name,
+                  "sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
+                  "size": path.stat().st_size,
+              }
+          (out / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
+          PY
+          assets+=("${out}/manifest.json")
+          gh release view client-binary >/dev/null 2>&1 || gh release create client-binary \
+            --title "opencode client binaries (workstation install)" \
+            --notes "Built by .github/workflows/fork-docker-image.yml. Install/update on workstations with ronzz-it-tools bin/opencode-client-install; manifest.json names the latest build and checksums." \
+            --prerelease
+          gh release upload client-binary "${assets[@]}" --clobber
       - name: Set up QEMU
         uses: docker/setup-qemu-action@v3
       - name: Set up Buildx
